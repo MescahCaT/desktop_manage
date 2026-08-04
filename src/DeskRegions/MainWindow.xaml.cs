@@ -61,16 +61,73 @@ public partial class MainWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
-        Left = SystemParameters.VirtualScreenLeft; Top = SystemParameters.VirtualScreenTop; Width = SystemParameters.VirtualScreenWidth; Height = SystemParameters.VirtualScreenHeight;
-        _source = (HwndSource)PresentationSource.FromVisual(this)!; _source.AddHook(WndProc); _taskbarCreatedMessage = NativeMethods.RegisterWindowMessage("TaskbarCreated"); RegisterHotkeys();
+        _source = (HwndSource)PresentationSource.FromVisual(this)!;
+        _source.AddHook(WndProc);
+        _taskbarCreatedMessage = NativeMethods.RegisterWindowMessage("TaskbarCreated");
+        RegisterHotkeys();
         await _recovery.RegisterDesktopOwnershipAsync();
+
         _currentLayerMode = _regions.Regions.FirstOrDefault()?.LayerMode ?? RegionLayerMode.Bottom;
-        if (_settings.Settings.DesktopCaptureEnabled) await TryEnableDesktopCaptureAsync(); else Visibility = Visibility.Hidden;
-        _desktopHost.SetLayerMode(_currentLayerMode);
-        _desktopItemService = new DesktopItemService(Dispatcher, RefreshDesktopItems); _desktopItemService.StartWatching(); RefreshDesktopItems();
-        if (_regions.Regions.Count == 0) { ShowHint("DeskRegions 已在后台运行：按 Ctrl+Alt+R 创建区域。右下角托盘图标可打开设置或退出。", 12); _trayIcon.ShowBalloonTip(4500, "DeskRegions 已启动", "程序正在后台管理桌面。按 Ctrl+Alt+R 创建区域，或从右下角托盘打开菜单。", WinForms.ToolTipIcon.Info); } else { _trayIcon.ShowBalloonTip(3000, "DeskRegions 已启动", "桌面区域已恢复。右下角托盘图标可打开菜单。", WinForms.ToolTipIcon.Info); }
+        _desktopItemService = new DesktopItemService(Dispatcher, RefreshDesktopItems);
+        _desktopItemService.StartWatching();
+        RefreshDesktopItems();
+
+        if (_settings.Settings.DesktopCaptureEnabled)
+        {
+            SwitchToDesktopSurface();
+            await TryEnableDesktopCaptureAsync();
+            _desktopHost.SetLayerMode(_currentLayerMode);
+        }
+        else
+        {
+            SwitchToStartupPanel();
+        }
+
+        if (_regions.Regions.Count == 0)
+        {
+            _trayIcon.ShowBalloonTip(4500, "DeskRegions 已启动", "程序已启动，当前未接管桌面。你的桌面图标未被修改。", WinForms.ToolTipIcon.Info);
+        }
+        else
+        {
+            _trayIcon.ShowBalloonTip(3000, "DeskRegions 已启动", "桌面区域已恢复。", WinForms.ToolTipIcon.Info);
+        }
     }
 
+    private void SwitchToStartupPanel()
+    {
+        StartupPanel.Visibility = Visibility.Visible;
+        DesktopSurface.Visibility = Visibility.Collapsed;
+        Visibility = Visibility.Visible;
+        ShowInTaskbar = true;
+        WindowStyle = WindowStyle.SingleBorderWindow;
+    }
+
+    private void SwitchToDesktopSurface()
+    {
+        StartupPanel.Visibility = Visibility.Collapsed;
+        DesktopSurface.Visibility = Visibility.Visible;
+        Visibility = Visibility.Visible;
+    }
+
+    private void OnCreateRegionButtonClick(object sender, RoutedEventArgs e)
+    {
+        BeginCreateMode();
+    }
+
+    private async void OnOpenSettingsButtonClick(object sender, RoutedEventArgs e)
+    {
+        await OpenSettingsAsync();
+    }
+
+    private async void OnEnableCaptureButtonClick(object sender, RoutedEventArgs e)
+    {
+        await ResumeCaptureAsync();
+    }
+
+    private void OnExitButtonClick(object sender, RoutedEventArgs e)
+    {
+        Close();
+    }
     public void RefreshDesktopItems()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(RefreshDesktopItems); return; }
@@ -300,35 +357,26 @@ public partial class MainWindow : Window
 
     private async void BeginCreateMode()
     {
-        // When desktop capture is disabled the WPF host is hidden, so Explorer
-        // receives the drag and treats it as ordinary icon selection.  Attach
-        // the host first, then enter drawing mode so the release event reaches
-        // DeskRegions and can persist the new region.
+        // Reference-only mode is usable without desktop takeover. The user
+        // draws inside the visible DeskRegions window and can add desktop
+        // paths by drag-and-drop; takeover is an optional enhancement.
         if (!_settings.Settings.DesktopCaptureEnabled)
         {
-            var confirmation = MessageBox.Show(
-                "创建区域需要启用桌面接管。启用后，Windows 原生桌面图标会由 DeskRegions 重新绘制。\n\n如果出现异常，请运行项目目录中的 Restore-Windows-Desktop.cmd 恢复桌面。\n\n是否启用桌面接管？",
-                "启用桌面接管",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning,
-                MessageBoxResult.No);
-            if (confirmation != MessageBoxResult.Yes) return;
-
-            _settings.Settings.DesktopCaptureAcknowledged = true;
-            _settings.Settings.DesktopCaptureEnabled = true;
-            await _settings.SaveAsync();
-            if (!await TryEnableDesktopCaptureAsync()) return;
+            SwitchToDesktopSurface();
+        }
+        else
+        {
+            _desktopHost.SetLayerMode(RegionLayerMode.Top);
         }
 
-        Visibility = Visibility.Visible;
-        _desktopHost.SetLayerMode(RegionLayerMode.Top);
         _editingRegionId = null;
         _createMode = true;
         _drawingRegion = false;
         Cursor = Cursors.Cross;
-        ShowHint("创建模式：在桌面空白处按住左键拖出矩形；按 Esc 取消。", 0);
+        ShowHint("创建模式：在窗口空白处按住左键拖出矩形；按 Esc 取消。", 0);
         Activate();
         Focus();
+        await Task.CompletedTask;
     }
     private void OnCanvasMouseDown(object sender, MouseButtonEventArgs e)
     {
@@ -434,7 +482,7 @@ public partial class MainWindow : Window
         if (wasCapture != _settings.Settings.DesktopCaptureEnabled)
         {
             if (_settings.Settings.DesktopCaptureEnabled) await TryEnableDesktopCaptureAsync();
-            else { await _desktopHost.DetachAsync(); Visibility = Visibility.Hidden; }
+            else { await _desktopHost.DetachAsync(); SwitchToStartupPanel(); }
         }
         RefreshDesktopItems();
     }
@@ -444,7 +492,7 @@ public partial class MainWindow : Window
         await _desktopHost.DetachAsync();
         _settings.Settings.DesktopCaptureEnabled = false;
         await _settings.SaveAsync();
-        Visibility = Visibility.Hidden;
+        SwitchToStartupPanel();
         _trayIcon.ShowBalloonTip(3500, "Desktop takeover paused", "Windows desktop icons have been restored.", WinForms.ToolTipIcon.Info);
     }
 
@@ -470,6 +518,7 @@ public partial class MainWindow : Window
         try
         {
             await _desktopHost.AttachAsync();
+            SwitchToDesktopSurface();
             _desktopHost.SetLayerMode(_currentLayerMode);
             RefreshDesktopItems();
             return true;
@@ -479,7 +528,7 @@ public partial class MainWindow : Window
             try { await _desktopHost.DetachAsync(); } catch { }
             _settings.Settings.DesktopCaptureEnabled = false;
             try { await _settings.SaveAsync(); } catch { }
-            Visibility = Visibility.Hidden;
+            SwitchToStartupPanel();
             MessageBox.Show($"Desktop takeover failed. Native Windows desktop icons were restored.\n\n{ex.Message}", "DeskRegions safety rollback", MessageBoxButton.OK, MessageBoxImage.Error);
             return false;
         }
@@ -554,6 +603,10 @@ public partial class MainWindow : Window
         var text = new TextBlock { Text = emoji, FontSize = 28 }; text.Measure(new Size(40, 40)); text.Arrange(new Rect(0, 0, 40, 40)); var bitmap = new RenderTargetBitmap(40, 40, 96, 96, PixelFormats.Pbgra32); bitmap.Render(text); return bitmap;
     }
 }
+
+
+
+
 
 
 

@@ -5,6 +5,7 @@
 [Bb]in/
 [Oo]bj/
 *.binlog
+artifacts/
 
 # ---- IDE / user files ----
 .vs/
