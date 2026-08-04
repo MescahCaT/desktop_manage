@@ -1,0 +1,23 @@
+# ---- Local toolchain (1.1 GB .NET SDK + NuGet cache) ----
+.tools/
+
+# ---- Build output ----
+[Bb]in/
+[Oo]bj/
+*.binlog
+
+# ---- IDE / user files ----
+.vs/
+*.user
+*.suo
+*.userprefs
+
+# ---- Local runtime data ----
+*.db
+*.db-shm
+*.db-wal
+logs/
+
+# ---- OS noise ----
+Thumbs.db
+desktop.ini
