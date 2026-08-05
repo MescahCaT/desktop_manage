@@ -23,14 +23,6 @@ public interface IRegionService
     IReadOnlyList<RegionItem> GetItems(Guid regionId);
 }
 
-public interface IDesktopHost
-{
-    Task AttachAsync(CancellationToken cancellationToken = default);
-    Task DetachAsync(CancellationToken cancellationToken = default);
-    void SetLayerMode(RegionLayerMode mode);
-    void RefreshShellItems();
-    bool IsAttached { get; }
-}
 
 public interface IFileOperationService
 {
@@ -47,6 +39,7 @@ public interface IRecoveryAgent
     bool DetectMainProcessFailure();
     Task StartAsync(CancellationToken cancellationToken = default);
 }
+
 
 
 

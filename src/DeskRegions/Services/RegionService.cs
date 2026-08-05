@@ -11,12 +11,21 @@ namespace DeskRegions.Services;
 public sealed class RegionService : IRegionService
 {
     private readonly DatabaseService _database;
+    private readonly DesktopGridService _grid;
     private readonly List<Region> _regions = [];
     private readonly List<RegionItem> _items = [];
     private readonly object _gate = new();
-    private readonly RegionLayoutService _layout = new();
+    private readonly RegionLayoutService _layout;
 
-    public RegionService(DatabaseService database) => _database = database;
+    public RegionService(DatabaseService database, DesktopGridService grid)
+    {
+        _database = database;
+        _grid = grid;
+        _layout = new RegionLayoutService(grid);
+    }
+
+    public RegionService(DatabaseService database) : this(database, new DesktopGridService()) { }
+
     public IReadOnlyList<Region> Regions { get { lock (_gate) return _regions.Select(r => r.Clone()).ToArray(); } }
     public IReadOnlyList<RegionItem> Items { get { lock (_gate) return _items.ToArray(); } }
 
@@ -24,8 +33,15 @@ public sealed class RegionService : IRegionService
     {
         await _database.InitializeAsync(cancellationToken);
         var regions = await _database.LoadRegionsAsync(cancellationToken);
+        foreach (var region in regions) ApplyPitch(region);
         var items = await _database.LoadItemsAsync(cancellationToken);
-        lock (_gate) { _regions.Clear(); _regions.AddRange(regions); _items.Clear(); _items.AddRange(items); }
+        lock (_gate)
+        {
+            _regions.Clear();
+            _regions.AddRange(regions);
+            _items.Clear();
+            _items.AddRange(items);
+        }
         ReconcileBrokenItems();
     }
 
@@ -48,10 +64,6 @@ public sealed class RegionService : IRegionService
     public async Task UpdateRegionAsync(Region region, CancellationToken cancellationToken = default)
     {
         var candidate = region.Clone();
-        candidate.GridColumns = Math.Clamp(candidate.GridColumns, 1, 32);
-        candidate.GridRows = Math.Clamp(candidate.GridRows, 1, 64);
-        candidate.Width = Math.Max(96, candidate.Width);
-        candidate.Height = Math.Max(64, candidate.Height);
         candidate.BackgroundOpacity = Math.Clamp(candidate.BackgroundOpacity, 0.05, 1.0);
         candidate.UpdatedAtUtc = DateTime.UtcNow;
         lock (_gate)
@@ -71,7 +83,11 @@ public sealed class RegionService : IRegionService
     public async Task DeleteRegionAsync(Guid regionId, CancellationToken cancellationToken = default)
     {
         await _database.DeleteRegionAsync(regionId, cancellationToken);
-        lock (_gate) { _regions.RemoveAll(r => r.Id == regionId); _items.RemoveAll(i => i.RegionId == regionId); }
+        lock (_gate)
+        {
+            _regions.RemoveAll(r => r.Id == regionId);
+            _items.RemoveAll(i => i.RegionId == regionId);
+        }
     }
 
     public async Task AddItemAsync(RegionItem item, CancellationToken cancellationToken = default)
@@ -85,12 +101,16 @@ public sealed class RegionService : IRegionService
             var regionItems = _items.Where(i => i.RegionId == owner.Id).ToList();
             newType = RegionRules.ResolveTypeForAdd(owner, regionItems, item.SourceType);
             var position = FindNextCell(owner, regionItems);
-            item.GridX = position.x; item.GridY = position.y; item.SortOrder = regionItems.Count; item.UpdatedAtUtc = DateTime.UtcNow;
+            item.GridX = position.x;
+            item.GridY = position.y;
+            item.SortOrder = regionItems.Count;
+            item.UpdatedAtUtc = DateTime.UtcNow;
         }
         await _database.SaveItemAsync(item, cancellationToken);
         if (newType != owner.RegionType)
         {
-            var changed = owner.Clone(); changed.RegionType = newType; changed.UpdatedAtUtc = DateTime.UtcNow;
+            var changed = owner.Clone();
+            changed.RegionType = newType;
             try { await _database.SaveRegionAsync(changed, cancellationToken); }
             catch { await _database.DeleteItemAsync(item.Id, CancellationToken.None); throw; }
             lock (_gate)
@@ -118,24 +138,40 @@ public sealed class RegionService : IRegionService
             newType = RegionRules.ResolveTypeForAdd(target, targetItems, item.SourceType);
             (x, y) = FindNextCell(target, targetItems);
         }
-        var oldRegionId = item.RegionId; var oldX = item.GridX; var oldY = item.GridY;
-        item.RegionId = targetRegionId; item.GridX = x; item.GridY = y; item.UpdatedAtUtc = DateTime.UtcNow;
+        var oldRegionId = item.RegionId;
+        var oldX = item.GridX;
+        var oldY = item.GridY;
+        item.RegionId = targetRegionId;
+        item.GridX = x;
+        item.GridY = y;
+        item.UpdatedAtUtc = DateTime.UtcNow;
         try
         {
             await _database.SaveItemAsync(item, cancellationToken);
             if (newType != target.RegionType)
             {
-                var changed = target.Clone(); changed.RegionType = newType;
+                var changed = target.Clone();
+                changed.RegionType = newType;
                 await _database.SaveRegionAsync(changed, cancellationToken);
-                lock (_gate) { var index = _regions.FindIndex(r => r.Id == changed.Id); if (index >= 0) _regions[index] = changed; }
+                lock (_gate)
+                {
+                    var index = _regions.FindIndex(r => r.Id == changed.Id);
+                    if (index >= 0) _regions[index] = changed;
+                }
             }
         }
-        catch { item.RegionId = oldRegionId; item.GridX = oldX; item.GridY = oldY; throw; }
+        catch
+        {
+            item.RegionId = oldRegionId;
+            item.GridX = oldX;
+            item.GridY = oldY;
+            throw;
+        }
     }
 
     public async Task UpdateItemAsync(RegionItem item, CancellationToken cancellationToken = default)
     {
-        item.IsBroken = item.SourceType is not (ItemSourceType.ThisPc or ItemSourceType.RecycleBin or ItemSourceType.UserFolder or ItemSourceType.Network) && !File.Exists(item.SourcePath) && !Directory.Exists(item.SourcePath);
+        item.IsBroken = IsBroken(item);
         item.UpdatedAtUtc = DateTime.UtcNow;
         await _database.SaveItemAsync(item, cancellationToken);
         lock (_gate)
@@ -145,6 +181,7 @@ public sealed class RegionService : IRegionService
             _items[index] = item;
         }
     }
+
     public async Task RemoveItemAsync(Guid itemId, CancellationToken cancellationToken = default)
     {
         await _database.DeleteItemAsync(itemId, cancellationToken);
@@ -153,32 +190,54 @@ public sealed class RegionService : IRegionService
 
     public Region? FindRegion(Guid regionId) { lock (_gate) return _regions.FirstOrDefault(r => r.Id == regionId)?.Clone(); }
     public IReadOnlyList<RegionItem> GetItems(Guid regionId) { lock (_gate) return _items.Where(i => i.RegionId == regionId).OrderBy(i => i.SortOrder).ToArray(); }
+    public void RefreshBrokenItemState() => ReconcileBrokenItems();
 
-    public void RefreshBrokenItemState()
+    private void ApplyPitch(Region region)
     {
-        ReconcileBrokenItems();
+        var pitch = _grid.GetMetrics(region.MonitorId).Pitch;
+        region.GridPitchX = pitch.X;
+        region.GridPitchY = pitch.Y;
     }
 
     private static (int x, int y) FindNextCell(Region region, IReadOnlyList<RegionItem> items)
     {
+        var columns = region.GridColumns;
+        var rows = region.GridRows;
         var used = items.Select(i => (i.GridX, i.GridY)).ToHashSet();
-        for (var y = 0; y < region.GridRows; y++) for (var x = 0; x < region.GridColumns; x++) if (!used.Contains((x, y))) return (x, y);
+        for (var y = 0; y < rows; y++)
+            for (var x = 0; x < columns; x++)
+                if (!used.Contains((x, y))) return (x, y);
         var next = items.Count;
-        return (next % Math.Max(1, region.GridColumns), next / Math.Max(1, region.GridColumns));
+        return (next % columns, next / columns);
     }
 
     private void ReconcileBrokenItems()
     {
-        lock (_gate) foreach (var item in _items) item.IsBroken = item.SourceType is not (ItemSourceType.ThisPc or ItemSourceType.RecycleBin or ItemSourceType.UserFolder or ItemSourceType.Network) && !File.Exists(item.SourcePath) && !Directory.Exists(item.SourcePath);
+        lock (_gate)
+            foreach (var item in _items) item.IsBroken = IsBroken(item);
     }
+
+    private static bool IsBroken(RegionItem item) =>
+        item.SourceType is not (ItemSourceType.ThisPc or ItemSourceType.RecycleBin or ItemSourceType.UserFolder or ItemSourceType.Network) &&
+        !File.Exists(item.SourcePath) && !Directory.Exists(item.SourcePath);
 
     private static void Copy(Region source, Region target)
     {
-        target.DisplayName = source.DisplayName; target.DisplayMode = source.DisplayMode; target.LayerMode = source.LayerMode;
-        target.Locked = source.Locked; target.RegionType = source.RegionType; target.BackgroundColor = source.BackgroundColor;
-        target.BackgroundOpacity = source.BackgroundOpacity; target.GridColumns = source.GridColumns; target.GridRows = source.GridRows;
-        target.MonitorId = source.MonitorId; target.X = source.X; target.Y = source.Y; target.Width = source.Width; target.Height = source.Height;
-        target.CreatedAtUtc = source.CreatedAtUtc; target.UpdatedAtUtc = source.UpdatedAtUtc;
+        target.DisplayName = source.DisplayName;
+        target.DisplayMode = source.DisplayMode;
+        target.LayerMode = source.LayerMode;
+        target.Locked = source.Locked;
+        target.RegionType = source.RegionType;
+        target.BackgroundColor = source.BackgroundColor;
+        target.BackgroundOpacity = source.BackgroundOpacity;
+        target.MonitorId = source.MonitorId;
+        target.X = source.X;
+        target.Y = source.Y;
+        target.Width = source.Width;
+        target.Height = source.Height;
+        target.GridPitchX = source.GridPitchX;
+        target.GridPitchY = source.GridPitchY;
+        target.CreatedAtUtc = source.CreatedAtUtc;
+        target.UpdatedAtUtc = source.UpdatedAtUtc;
     }
 }
-

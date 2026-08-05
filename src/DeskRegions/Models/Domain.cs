@@ -20,13 +20,15 @@ public sealed class Region
     public RegionType RegionType { get; set; } = RegionType.Normal;
     public string BackgroundColor { get; set; } = "#334155";
     public double BackgroundOpacity { get; set; } = 0.78;
-    public int GridColumns { get; set; } = 4;
-    public int GridRows { get; set; } = 3;
     public string MonitorId { get; set; } = "PRIMARY";
     public double X { get; set; } = 32;
     public double Y { get; set; } = 32;
-    public double Width { get; set; } = 360;
-    public double Height { get; set; } = 230;
+    public double Width { get; set; } = 300;
+    public double Height { get; set; } = 288;
+    public double GridPitchX { get; set; } = Services.DesktopGridService.HardcodedFallbackPitch.X;
+    public double GridPitchY { get; set; } = Services.DesktopGridService.HardcodedFallbackPitch.Y;
+    public int GridColumns => Math.Max(1, (int)Math.Round(Width / Math.Max(1, GridPitchX)));
+    public int GridRows => Math.Max(1, (int)Math.Round(Height / Math.Max(1, GridPitchY)));
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 
@@ -54,18 +56,13 @@ public sealed class AppSettings
     public FileManagementMode FileManagementMode { get; set; } = FileManagementMode.Reference;
     public bool StartWithWindows { get; set; }
     public bool ShowSystemIcons { get; set; } = true;
-    public bool DesktopCaptureEnabled { get; set; } = false;
-    public bool DesktopCaptureAcknowledged { get; set; }
     public bool ShowBrokenReferenceWarnings { get; set; } = true;
     public bool FolderRegionConversionNoticeShown { get; set; }
     public int LongPressMilliseconds { get; set; } = 600;
-    public int DefaultGridColumns { get; set; } = 4;
-    public int DefaultGridRows { get; set; } = 3;
     public double FullyExpandedScale { get; set; } = 1.5;
     public string ThemeColor { get; set; } = "#334155";
     public string CreateRegionHotkey { get; set; } = "Ctrl+Alt+R";
     public string ToggleRegionHotkey { get; set; } = "Ctrl+Alt+Space";
-    public string ToggleLayerHotkey { get; set; } = "Ctrl+Alt+T";
 }
 
 public sealed class DesktopItem
@@ -76,6 +73,3 @@ public sealed class DesktopItem
     public ItemSourceType SourceType { get; init; }
     public bool Exists => SourceType is ItemSourceType.ThisPc or ItemSourceType.RecycleBin or ItemSourceType.UserFolder or ItemSourceType.Network || File.Exists(Path) || Directory.Exists(Path);
 }
-
-
-
